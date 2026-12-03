@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>k.physio — مركز العلاج الطبيعي للأطفال</title>
+<meta name="theme-color" content="#0f7c8c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="k.physio">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Almarai:wght@300;400;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="lock" class="lock" hidden>
+  <form id="lockForm" class="lock-box">
+    <div class="logo">k.physio</div>
+    <p>اكتب الرقم السري</p>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off" aria-label="الرقم السري">
+    <p id="pinError" class="neg" hidden>الرقم السري غير صحيح</p>
+    <button class="btn primary">دخول</button>
+  </form>
+</div>
+<div id="shell" hidden>
+  <header class="top">
+    <a class="logo" href="#home">k.physio</a>
+    <div>
+      <button class="btn small" data-act="theme">الوضع الليلي / النهاري</button>
+      <button class="btn small" data-act="lock">قفل</button>
+    </div>
+  </header>
+  <nav id="nav" class="nav"></nav>
+  <main id="view"></main>
+</div>
+<dialog id="modal"></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
