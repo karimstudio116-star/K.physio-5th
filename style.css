@@ -63,6 +63,7 @@ dialog::backdrop{background:#0008}
   td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}
   td::before{content:attr(data-label);color:var(--muted);font-weight:700;flex:none}
 }
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 .entry{padding:10px 0;border-bottom:1px solid var(--line)}
 .entry:last-child{border-bottom:0}
 .entry p{margin:0 0 4px;white-space:pre-wrap;overflow-wrap:anywhere}

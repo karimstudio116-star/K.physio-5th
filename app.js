@@ -13,7 +13,7 @@ const shortDate = d => C.dayName(d) + ' ' + Number(d.slice(8)) + '/' + Number(d.
 
 let data = C.emptyData();
 let db = null;
-const ui = { date: C.today(), month: nowMonth(), search: '', showArchived: false };
+const ui = { date: C.today(), month: nowMonth(), search: '', showArchived: false, schedTab: 'doctors', day: [6, 0, 1, 2, 3, 4].includes(new Date().getDay()) ? new Date().getDay() : 6, slotChild: '' };
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('kphysio') : null;
 
 /* ---------- التخزين المحلي (IndexedDB) ---------- */
@@ -126,7 +126,7 @@ modal.addEventListener('submit', async e => {
 const done = async message => { closeModal(); await commit(message); };
 
 /* ---------- الصفحات ---------- */
-const NAV = { home: 'الرئيسية', children: 'الأطفال', evals: 'الكشف والتقييم', attendance: 'الحضور اليومي', doctors: 'الدكاترة', accounts: 'الحسابات', settings: 'الإعدادات' };
+const NAV = { home: 'الرئيسية', children: 'الأطفال', evals: 'الكشف والتقييم', attendance: 'الحضور اليومي', schedule: 'جداول المواعيد', doctors: 'الدكاترة', accounts: 'الحسابات', settings: 'الإعدادات' };
 const navOrder = () => {
   const saved = (data.settings.navOrder || []).filter(k => Object.prototype.hasOwnProperty.call(NAV, k));
   return [...new Set(saved.concat(Object.keys(NAV)))];
@@ -138,9 +138,16 @@ function render() {
   const debts = data.children.filter(c => C.childAlert(data, c) === 'debt').length;
   const current = page === 'child' ? ((child(id) || {}).evalOnly ? 'evals' : 'children') : page === 'doctor' ? 'doctors' : page;
   $('#nav').innerHTML = navOrder().map(k => `<a href="#${k}" class="${k === current ? 'on' : ''}">${NAV[k]}${k === 'children' && debts ? ` <span class="tag debt">${debts}</span>` : ''}</a>`).join('');
-  const pages = { home, evals: evalsPage, children: childrenPage, child: childPage, attendance: attendancePage, doctors: doctorsPage, doctor: doctorPage, accounts: accountsPage, settings: settingsPage };
+  const pages = { home, evals: evalsPage, children: childrenPage, child: childPage, attendance: attendancePage, schedule: schedulePage, doctors: doctorsPage, doctor: doctorPage, accounts: accountsPage, settings: settingsPage };
   $('#view').innerHTML = (pages[page] || home)(id);
   loadThumbs();
+  /* القسم المفتوح يفضل ظاهر في الشريط على الموبايل */
+  const on = $('#nav a.on');
+  if (on) {
+    const box = $('#nav').getBoundingClientRect(), r = on.getBoundingClientRect();
+    if (r.left < box.left) $('#nav').scrollLeft += r.left - box.left - 12;
+    else if (r.right > box.right) $('#nav').scrollLeft += r.right - box.right + 12;
+  }
 }
 
 function backupBanner() {
@@ -806,6 +813,121 @@ function pdfDoctor(d) {
   ], `حساب-${safeName(d.name)}-${ui.month}`);
 }
 
+/* ---------- جداول المواعيد ---------- */
+const TIMES = Object.fromEntries(Array.from({ length: (23 - 7) * 4 + 1 }, (_, i) => { const t = C.fromMin(7 * 60 + i * 15); return [t, C.timeLabel(t)]; }));
+const DAYS_MAP = () => Object.fromEntries(C.WORK_DAYS.map(d => [d, C.DAY_NAMES[d]]));
+const slotVisible = s => { const c = child(s.childId); const d = doctor(s.doctorId); return c && c.active !== false && !c.evalOnly && (!s.doctorId || (d && d.active !== false)); };
+const slots = filter => data.slots.filter(s => slotVisible(s) && (!filter || filter(s))).sort(C.bySlotTime);
+const activeDoctors = () => data.doctors.filter(d => d.active !== false).sort(byName);
+const slotDoctor = s => s.doctorId ? doctorName(s.doctorId) : 'بدون دكتور';
+
+function slotRow(s, title, sub) {
+  return `<div class="row"><div><b>${title}</b><small>${C.rangeLabel(s)}${sub ? ' · ' + sub : ''}</small></div>${editDel('slot', s.id)}</div>`;
+}
+const addSlotBtn = (label, preset, cls) => `<button type="button" class="btn small ${cls || ''}" data-act="slotAdd" data-child="${esc(preset.childId || '')}" data-doctor="${esc(preset.doctorId || '')}" data-day="${preset.day === undefined ? '' : preset.day}" data-from="${preset.from || ''}">${label}</button>`;
+
+function doctorsDay() {
+  const day = ui.day;
+  const groups = activeDoctors().map(d => ({ id: d.id, name: d.name, list: slots(s => s.day === day && s.doctorId === d.id) }));
+  const loose = slots(s => s.day === day && !s.doctorId);
+  if (loose.length) groups.push({ id: '', name: 'بدون دكتور', list: loose });
+  return `<div class="actions" style="margin-bottom:12px">${btn('مراجعة المواعيد وإرسالها', 'scheduleSend', '', 'primary')}</div>
+  ${groups.length ? groups.map(g => card(esc(g.name), (g.list.length ? g.list.map(s => slotRow(s, esc(childName(s.childId)))).join('') : empty('لا توجد مواعيد'))
+    + (g.id ? `<p>${addSlotBtn('+ إضافة طفل وميعاده', { doctorId: g.id, day }, 'primary')}</p>` : ''))).join('') : card('', empty('ضيف الدكاترة من قسم الدكاترة الأول'))}`;
+}
+function childTimes() {
+  const kids = activeChildren();
+  if (!kids.length) return card('', empty('ضيف الأطفال من قسم الأطفال الأول'));
+  if (!kids.some(c => c.id === ui.slotChild)) ui.slotChild = kids[0].id;
+  const c = child(ui.slotChild), list = slots(s => s.childId === c.id);
+  return card('', `<label>اختار الطفل<select data-change="slotChild">${opts(Object.fromEntries(kids.map(k => [k.id, k.name])), c.id)}</select></label>
+    ${list.length ? C.WORK_DAYS.flatMap(day => list.filter(s => s.day === day).map(s => slotRow(s, C.DAY_NAMES[day], esc(slotDoctor(s))))).join('') : empty('لسه مفيش مواعيد للطفل ده')}
+    <p class="actions">${addSlotBtn('+ إضافة ميعاد', { childId: c.id }, 'primary')}${list.length ? btn('إرسال المواعيد لولي الأمر', 'childTimesSend', c.id, 'small') : ''}</p>`);
+}
+function freeTimes() {
+  const s = data.settings;
+  return `${card('مواعيد شغل المركز', `<p>من ${C.timeLabel(s.workStart)} إلى ${C.timeLabel(s.workEnd)} ${btn('تعديل', 'workHours', '', 'small')}</p>`)}
+  ${activeDoctors().length ? activeDoctors().map(d => {
+    const free = C.freeIntervals(slots(x => x.day === ui.day && x.doctorId === d.id), s.workStart, s.workEnd);
+    return card(esc(d.name), free.length ? `<div class="actions">${free.map(f => addSlotBtn(C.rangeLabel(f), { doctorId: d.id, day: ui.day, from: f.from })).join('')}</div>` : empty('مفيش وقت فاضي'));
+  }).join('') : card('', empty('ضيف الدكاترة من قسم الدكاترة الأول'))}`;
+}
+function schedulePage() {
+  const tabs = { doctors: 'جدول الدكاترة', child: 'مواعيد طفل', free: 'المواعيد الفاضية' };
+  const days = `<div class="tabs">${C.WORK_DAYS.map(d => `<button type="button" class="btn small ${d === ui.day ? 'primary' : ''}" aria-pressed="${d === ui.day}" data-act="schedDay" data-id="${d}">${C.DAY_NAMES[d]}</button>`).join('')}</div>`;
+  return `<div class="head"><h1>جداول المواعيد</h1></div>
+  <div class="tabs">${Object.entries(tabs).map(([k, l]) => `<button type="button" class="btn ${k === ui.schedTab ? 'primary' : ''}" aria-pressed="${k === ui.schedTab}" data-act="schedTab" data-id="${k}">${l}</button>`).join('')}</div>
+  ${ui.schedTab === 'child' ? childTimes() : days + (ui.schedTab === 'free' ? freeTimes() : doctorsDay())}
+  <p class="muted">المواعيد أسبوعية ثابتة: بتتكرر كل أسبوع لحد ما تعدلها أو تمسحها.</p>`;
+}
+
+function slotForm(recordId, preset) {
+  const old = recordId ? data.slots.find(s => s.id === recordId) : null;
+  const from = (preset && preset.from) || data.settings.workStart;
+  const x = old || Object.assign({ childId: '', doctorId: '', day: ui.day }, preset, { from, to: C.fromMin(Math.min(C.toMin(from) + 60, 23 * 60)) });
+  const kids = Object.fromEntries(activeChildren().map(c => [c.id, c.name]));
+  const docs = Object.fromEntries(activeDoctors().map(d => [d.id, d.name]));
+  openModal(old ? 'تعديل ميعاد' : 'إضافة ميعاد', `<div class="cols">
+    ${selectField('الدكتور', 'doctorId', { '': 'بدون دكتور', ...docs }, x.doctorId)}
+    ${selectField('الطفل', 'childId', { '': 'اختار…', ...kids }, x.childId, 'required')}
+    ${selectField('اليوم', 'day', DAYS_MAP(), x.day)}
+    ${selectField('من الساعة', 'from', TIMES, x.from, 'data-change="slotFrom"')}
+    ${selectField('إلى الساعة', 'to', TIMES, x.to)}</div>`,
+  async v => {
+    const record = { id: old ? old.id : uid(), childId: v.childId, doctorId: v.doctorId, day: Number(v.day), from: v.from, to: v.to };
+    if (!(record.to > record.from)) return 'ميعاد النهاية لازم يكون بعد البداية';
+    const clashes = slots(s => s.id !== record.id && C.overlaps(s, record) && (s.childId === record.childId || (record.doctorId && s.doctorId === record.doctorId)));
+    if (clashes.length && !confirm('فيه تعارض مع:\n' + clashes.map(s => `${childName(s.childId)} — ${slotDoctor(s)} — ${C.rangeLabel(s)}`).join('\n') + '\nتحفظ برضه؟')) return 'غير الميعاد أو الدكتور';
+    if (old) Object.assign(old, record); else data.slots.push(record);
+    ui.day = record.day;
+    ui.slotChild = record.childId;
+    await done('تم حفظ الميعاد');
+  });
+}
+
+function scheduleText(day, doctorId) {
+  const groups = activeDoctors().filter(d => !doctorId || d.id === doctorId)
+    .map(d => ({ name: d.name, list: slots(s => s.day === day && s.doctorId === d.id) })).filter(g => g.list.length);
+  if (!groups.length) return '';
+  return ['*مركز k.physio*', `مواعيد يوم ${C.DAY_NAMES[day]}`, ...groups.flatMap(g => ['', `*${g.name}*`, ...g.list.map(s => `${childName(s.childId)}: ${C.rangeLabel(s)}`)])].join('\n');
+}
+/* نافذة إرسال: بدون رقم بيفتح واتساب وتختار الشخص أو الجروب */
+function sendForm(title, fields, recipients, selected) {
+  openModal(title, `${fields}${selectField('المرسل إليه', 'phone', recipients, selected)}
+    <label>راجع الرسالة<textarea name="text" rows="12" required></textarea></label>`,
+  v => {
+    const number = v.phone ? C.waNumber(v.phone) : '';
+    window.open(`https://wa.me/${number}?text=${encodeURIComponent(v.text)}`, '_blank', 'noopener');
+    closeModal();
+  }, 'فتح واتساب');
+}
+const PICK = 'اختار من واتساب (شخص أو جروب)';
+function doctorRecipients() {
+  const out = { '': PICK };
+  activeDoctors().filter(d => C.waNumber(d.phone || '')).forEach(d => { out[d.phone] = d.name; });
+  return out;
+}
+function scheduleSendForm() {
+  const options = { '': 'كل الدكاترة', ...Object.fromEntries(activeDoctors().map(d => [d.id, d.name])) };
+  sendForm(`مواعيد يوم ${C.DAY_NAMES[ui.day]}`, selectField('مواعيد', 'which', options, '', 'data-change="schedWhich"'), doctorRecipients(), '');
+  schedulePreview();
+}
+function schedulePreview() {
+  const form = modal.querySelector('form').elements;
+  const value = scheduleText(ui.day, form.which.value);
+  form.text.value = value;
+  $('#formError').textContent = value ? '' : 'مفيش مواعيد في اليوم ده';
+  /* لما تختار دكتور واحد، رقمه بيتحدد تلقائي */
+  const d = doctor(form.which.value);
+  form.phone.value = d && C.waNumber(d.phone || '') ? d.phone : '';
+}
+function childTimesSend(c) {
+  const list = slots(s => s.childId === c.id);
+  sendForm(`مواعيد ${esc(c.name)}`, '', { [c.phone]: 'ولي الأمر', '': PICK }, c.phone);
+  modal.querySelector('[name=text]').value = ['*مركز k.physio*', `مواعيد جلسات ${c.name}:`, '',
+    ...C.WORK_DAYS.flatMap(day => list.filter(s => s.day === day).map(s => `• ${C.DAY_NAMES[day]}: ${C.rangeLabel(s)}${s.doctorId ? ' — ' + doctorName(s.doctorId) : ''}`))].join('\n');
+}
+
 /* ---------- المظهر والقفل ---------- */
 function applyTheme() {
   const theme = data.settings.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
@@ -836,6 +958,24 @@ const remove = async (list, id, message) => {
 };
 const actions = {
   close: closeModal,
+  schedTab: id => { ui.schedTab = id; render(); },
+  schedDay: id => { ui.day = Number(id); render(); },
+  slotAdd: (id, el) => {
+    if (!activeChildren().length) return alert('ضيف الأطفال من قسم الأطفال الأول');
+    const p = { childId: el.dataset.child, doctorId: el.dataset.doctor, from: el.dataset.from };
+    if (el.dataset.day !== '') p.day = Number(el.dataset.day);
+    slotForm(null, p);
+  },
+  slotEdit: id => slotForm(id),
+  slotDel: id => remove('slots', id, 'متأكد من مسح الميعاد؟'),
+  scheduleSend: () => scheduleSendForm(),
+  childTimesSend: id => childTimesSend(child(id)),
+  workHours: () => openModal('مواعيد شغل المركز', `<div class="cols">${selectField('من', 'start', TIMES, data.settings.workStart)}${selectField('إلى', 'end', TIMES, data.settings.workEnd)}</div>`,
+    async v => {
+      if (!(v.end > v.start)) return 'النهاية لازم تكون بعد البداية';
+      data.settings.workStart = v.start; data.settings.workEnd = v.end;
+      await done('تم الحفظ');
+    }),
   saveFile: async () => { download(ready.file, ready.name); closeModal(); await fileSaved(); toast('تم حفظ الملف'); },
   shareFile: async () => {
     try { await navigator.share({ files: [ready.file] }); }
@@ -888,6 +1028,7 @@ const actions = {
     data.attendance = data.attendance.filter(a => a.childId !== id);
     data.payments = data.payments.filter(p => p.childId !== id);
     data.evals = data.evals.filter(v => v.childId !== id);
+    data.slots = data.slots.filter(s => s.childId !== id);
     data.notes = data.notes.filter(n => n.childId !== id);
     const images = data.files.filter(f => f.childId === id).map(f => f.id);
     data.files = data.files.filter(f => f.childId !== id);
@@ -915,6 +1056,7 @@ const actions = {
     if (C.doctorSessions(data, id).length || data.expenses.some(e => e.doctorId === id)) return alert('الدكتور ليه جلسات أو حسابات مسجلة. علّم عليه "متوقف" بدل المسح.');
     if (!confirm('متأكد من مسح الدكتور؟')) return;
     data.doctors = data.doctors.filter(d => d.id !== id);
+    data.slots = data.slots.filter(s => s.doctorId !== id);
     closeModal(); location.hash = 'doctors';
     await commit('تم المسح');
   },
@@ -954,9 +1096,12 @@ document.addEventListener('change', e => {
     if (kind === 'category') $('#docPick').hidden = el.value === 'center';
     if ($('#preview')) previewDays();
     if (kind === 'medicalScope') medicalPreview();
+    if (kind === 'schedWhich') schedulePreview();
+    if (kind === 'slotFrom') { const f = el.form.elements; if (f.to.value <= el.value) f.to.value = C.fromMin(Math.min(C.toMin(el.value) + 60, 23 * 60)); }
     if (kind === 'recipient') modal.querySelector('[name=phone]').value = el.value;
     return;
   }
+  if (kind === 'slotChild') { ui.slotChild = el.value; render(); }
   if (kind === 'month' && el.value) { ui.month = el.value; render(); }
   if (kind === 'date' && el.value) { ui.date = el.value; render(); }
   if (kind === 'archived') { ui.showArchived = el.checked; render(); }

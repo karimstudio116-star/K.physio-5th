@@ -35,8 +35,8 @@ function emptyData() {
   return {
     app: 'k.physio', version: 1,
     children: [], attendance: [], payments: [], doctors: [], expenses: [], transfers: [],
-    incomes: [], evals: [], notes: [], files: [],
-    settings: { pin: '1225', theme: '', openingCash: 0, openingInsta: 0, lastBackup: '', navOrder: [] }
+    incomes: [], evals: [], notes: [], files: [], slots: [],
+    settings: { pin: '1225', theme: '', openingCash: 0, openingInsta: 0, lastBackup: '', navOrder: [], workStart: '12:00', workEnd: '21:00' }
   };
 }
 
@@ -216,6 +216,28 @@ function monthReport(data, month, nowMonth) {
   return r;
 }
 
+/* ---------- المواعيد (أسبوعية) ---------- */
+const WORK_DAYS = [6, 0, 1, 2, 3, 4];
+const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const fromMin = n => pad(Math.floor(n / 60)) + ':' + pad(n % 60);
+const timeLabel = t => { const h = Number(t.slice(0, 2)), m = t.slice(3, 5); return (h % 12 || 12) + (m === '00' ? '' : ':' + m) + (h < 12 ? ' ص' : ' م'); };
+const rangeLabel = s => `من ${timeLabel(s.from)} إلى ${timeLabel(s.to)}`;
+const bySlotTime = (a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to);
+const overlaps = (a, b) => a.day === b.day && a.from < b.to && b.from < a.to;
+/* الفترات الفاضية بين بداية ونهاية الشغل */
+function freeIntervals(slots, start, end) {
+  const out = [];
+  let cursor = toMin(start);
+  const last = toMin(end);
+  for (const s of slots.slice().sort(bySlotTime)) {
+    const a = toMin(s.from), b = toMin(s.to);
+    if (a > cursor && cursor < last) out.push({ from: fromMin(cursor), to: fromMin(Math.min(a, last)) });
+    cursor = Math.max(cursor, b);
+  }
+  if (cursor < last) out.push({ from: fromMin(cursor), to: fromMin(last) });
+  return out;
+}
+
 /* ---------- أدوات ---------- */
 const toLatin = s => String(s == null ? '' : s)
   .replace(/[٠-٩]/g, c => c.charCodeAt(0) - 0x660)
@@ -237,7 +259,7 @@ function waNumber(phone) {
 const api = {
   DAY_NAMES, PATTERNS, STATUS, METHODS, SYSTEMS, pad, iso, parseDate, today, monthOf, dayName, monthName, addMonths,
   round, sum, monthDates, emptyData, defaultDates, scheduledDates, isAttended, charge, paySigned, childAccount,
-  remainingEstimate, childAlert, termFor, doctorSessions, doctorAccount, treasury, monthReport, toLatin, waNumber
+  remainingEstimate, childAlert, WORK_DAYS, toMin, fromMin, timeLabel, rangeLabel, bySlotTime, overlaps, freeIntervals, termFor, doctorSessions, doctorAccount, treasury, monthReport, toLatin, waNumber
 };
 if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);
