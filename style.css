@@ -63,8 +63,11 @@ dialog::backdrop{background:#0008}
   td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}
   td::before{content:attr(data-label);color:var(--muted);font-weight:700;flex:none}
 }
-@media print{
-  :root,:root[data-theme=dark]{--bg:#fff;--card:#fff;--text:#000;--muted:#333;--line:#bbb;--primary:#000;--pos:#000;--neg:#000;color-scheme:light}
-  .top,.nav,.actions,.btn,.no-print,.toast{display:none!important}
-  .card,.stat{break-inside:avoid}
-}
+.entry{padding:10px 0;border-bottom:1px solid var(--line)}
+.entry:last-child{border-bottom:0}
+.entry p{margin:0 0 4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.entry small{color:var(--muted)}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.thumb{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px;cursor:pointer;text-align:center;overflow:hidden}
+.thumb img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;background:var(--soft);display:block}
+.full{max-width:100%;display:block;margin:0 auto 12px;border-radius:8px}

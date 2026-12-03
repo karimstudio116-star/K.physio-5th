@@ -35,7 +35,8 @@ function emptyData() {
   return {
     app: 'k.physio', version: 1,
     children: [], attendance: [], payments: [], doctors: [], expenses: [], transfers: [],
-    settings: { pin: '1225', theme: '', openingCash: 0, openingInsta: 0, lastBackup: '' }
+    incomes: [], evals: [], notes: [], files: [],
+    settings: { pin: '1225', theme: '', openingCash: 0, openingInsta: 0, lastBackup: '', navOrder: [] }
   };
 }
 
@@ -91,6 +92,7 @@ function remainingEstimate(data, child, month, from) {
 
 /* 'debt' متأخرات ، 'low' رصيد يكفي جلستين أو أقل */
 function childAlert(data, child) {
+  if (child.evalOnly) return '';
   const balance = childAccount(data, child).balance;
   if (balance < 0) return 'debt';
   if (child.active !== false && balance <= child.price * 2) return 'low';
@@ -173,6 +175,8 @@ function treasury(data) {
   for (const m of ['cash', 'insta']) {
     out[m] = round((Number(m === 'cash' ? data.settings.openingCash : data.settings.openingInsta) || 0)
       + sum(data.payments.filter(p => p.method === m), paySigned)
+      + sum((data.incomes || []).filter(i => i.method === m), i => i.amount)
+      + sum((data.evals || []).filter(v => v.method === m), v => v.amount)
       - sum(data.expenses.filter(e => e.method === m), e => e.amount)
       + sum(data.transfers.filter(t => t.from !== m), t => t.amount)
       - sum(data.transfers.filter(t => t.from === m), t => t.amount));
@@ -187,9 +191,16 @@ function monthReport(data, month, nowMonth) {
   const exps = data.expenses.filter(e => monthOf(e.date) === month);
   const att = data.attendance.filter(a => monthOf(a.date) === month);
   const doctorDues = sum(data.doctors, d => doctorMonthDue(d, doctorSessions(data, d.id), month, nowMonth).due);
+  const incomes = (data.incomes || []).filter(i => monthOf(i.date) === month);
+  const evals = (data.evals || []).filter(v => monthOf(v.date) === month);
+  const all = pays.map(p => ({ method: p.method, amount: paySigned(p) })).concat(incomes, evals);
   const r = {
-    collectedCash: sum(pays.filter(p => p.method === 'cash'), paySigned),
-    collectedInsta: sum(pays.filter(p => p.method === 'insta'), paySigned),
+    collectedCash: sum(all.filter(p => p.method === 'cash'), p => p.amount),
+    collectedInsta: sum(all.filter(p => p.method === 'insta'), p => p.amount),
+    childPayments: sum(pays, paySigned),
+    evalFees: sum(evals, v => v.amount),
+    otherIncome: sum(incomes, i => i.amount),
+    profitIncome: sum(incomes.filter(i => i.inProfit), i => i.amount),
     center: sum(exps.filter(e => e.category === 'center'), e => e.amount),
     advances: sum(exps.filter(e => e.category === 'advance'), e => e.amount),
     salaries: sum(exps.filter(e => e.category === 'salary'), e => e.amount),
@@ -201,7 +212,7 @@ function monthReport(data, month, nowMonth) {
   r.collected = round(r.collectedCash + r.collectedInsta);
   r.spent = round(r.center + r.advances + r.salaries);
   r.netCash = round(r.collected - r.spent);
-  r.profit = round(r.revenue - r.center - r.doctorDues);
+  r.profit = round(r.revenue + r.evalFees + r.profitIncome - r.center - r.doctorDues);
   return r;
 }
 

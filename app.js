@@ -19,9 +19,12 @@ const channel = 'BroadcastChannel' in window ? new BroadcastChannel('kphysio') :
 /* ---------- التخزين المحلي (IndexedDB) ---------- */
 function openDb() {
   return new Promise((ok, fail) => {
-    const r = indexedDB.open('kphysio', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('store');
-    r.onsuccess = () => ok(r.result);
+    const r = indexedDB.open('kphysio', 2);
+    r.onupgradeneeded = () => {
+      for (const name of ['store', 'files']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name);
+    };
+    r.onblocked = () => alert('اقفل أي نافذة تانية مفتوحة فيها البرنامج علشان التحديث يكمل.');
+    r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); location.reload(); }; ok(r.result); };
     r.onerror = () => fail(r.error);
   });
 }
@@ -32,10 +35,19 @@ function readData() {
     r.onerror = () => fail(r.error);
   });
 }
-function save() {
+function readFile(id) {
   return new Promise(ok => {
-    const t = db.transaction('store', 'readwrite');
+    const r = db.transaction('files').objectStore('files').get(id);
+    r.onsuccess = () => ok(r.result || '');
+    r.onerror = () => ok('');
+  });
+}
+/* البيانات والصور بيتحفظوا في عملية واحدة */
+function save(changeFiles) {
+  return new Promise(ok => {
+    const t = db.transaction(['store', 'files'], 'readwrite');
     t.objectStore('store').put(data, 'data');
+    if (changeFiles) changeFiles(t.objectStore('files'));
     t.oncomplete = () => { if (channel) channel.postMessage('saved'); ok(true); };
     t.onabort = t.onerror = () => { alert('تعذر حفظ البيانات! تأكد من وجود مساحة على الجهاز وخد نسخة احتياطية.'); ok(false); };
   });
@@ -66,7 +78,7 @@ const doctor = id => data.doctors.find(d => d.id === id);
 const childName = id => (child(id) || { name: 'طفل محذوف' }).name;
 const doctorName = id => (doctor(id) || { name: 'دكتور محذوف' }).name;
 const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
-const activeChildren = () => data.children.filter(c => c.active !== false).sort(byName);
+const activeChildren = () => data.children.filter(c => c.active !== false && !c.evalOnly).sort(byName);
 
 const btn = (label, act, id, cls) => `<button type="button" class="btn ${cls || ''}" data-act="${act}"${id ? ` data-id="${esc(id)}"` : ''}>${label}</button>`;
 const stat = (label, value, cls) => `<div class="stat"><span>${label}</span><b class="${cls || ''}">${value}</b></div>`;
@@ -114,16 +126,21 @@ modal.addEventListener('submit', async e => {
 const done = async message => { closeModal(); await commit(message); };
 
 /* ---------- الصفحات ---------- */
-const NAV = [['home', 'الرئيسية'], ['children', 'الأطفال'], ['attendance', 'الحضور اليومي'], ['doctors', 'الدكاترة'], ['accounts', 'الحسابات'], ['settings', 'الإعدادات']];
+const NAV = { home: 'الرئيسية', children: 'الأطفال', evals: 'الكشف والتقييم', attendance: 'الحضور اليومي', doctors: 'الدكاترة', accounts: 'الحسابات', settings: 'الإعدادات' };
+const navOrder = () => {
+  const saved = (data.settings.navOrder || []).filter(k => Object.prototype.hasOwnProperty.call(NAV, k));
+  return [...new Set(saved.concat(Object.keys(NAV)))];
+};
 const route = () => { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'home', id }; };
 
 function render() {
   const { page, id } = route();
   const debts = data.children.filter(c => C.childAlert(data, c) === 'debt').length;
-  const current = page === 'child' ? 'children' : page === 'doctor' ? 'doctors' : page;
-  $('#nav').innerHTML = NAV.map(([k, l]) => `<a href="#${k}" class="${k === current ? 'on' : ''}">${l}${k === 'children' && debts ? ` <span class="tag debt">${debts}</span>` : ''}</a>`).join('');
-  const pages = { home, children: childrenPage, child: childPage, attendance: attendancePage, doctors: doctorsPage, doctor: doctorPage, accounts: accountsPage, settings: settingsPage };
+  const current = page === 'child' ? ((child(id) || {}).evalOnly ? 'evals' : 'children') : page === 'doctor' ? 'doctors' : page;
+  $('#nav').innerHTML = navOrder().map(k => `<a href="#${k}" class="${k === current ? 'on' : ''}">${NAV[k]}${k === 'children' && debts ? ` <span class="tag debt">${debts}</span>` : ''}</a>`).join('');
+  const pages = { home, evals: evalsPage, children: childrenPage, child: childPage, attendance: attendancePage, doctors: doctorsPage, doctor: doctorPage, accounts: accountsPage, settings: settingsPage };
   $('#view').innerHTML = (pages[page] || home)(id);
+  loadThumbs();
 }
 
 function backupBanner() {
@@ -153,7 +170,7 @@ function home() {
 
 function childrenList() {
   const q = ui.search.trim();
-  const list = data.children.filter(c => (ui.showArchived || c.active !== false) && (!q || c.name.includes(q) || C.toLatin(c.phone).includes(C.toLatin(q)))).sort(byName);
+  const list = data.children.filter(c => !c.evalOnly && (ui.showArchived || c.active !== false) && (!q || c.name.includes(q) || C.toLatin(c.phone).includes(C.toLatin(q)))).sort(byName);
   return list.length ? list.map(c => childRow(c, c.active === false ? '<span class="tag">متوقف</span>' : '')).join('') : empty('لا يوجد أطفال');
 }
 function childrenPage() {
@@ -179,18 +196,20 @@ const editDel = (kind, id) => `<span class="actions">${btn('تعديل', kind + 
 function childPage(id) {
   const c = child(id);
   if (!c) return empty('الطفل غير موجود');
+  if (c.evalOnly) return evalChildPage(c);
   const acc = C.childAccount(data, c, ui.month), m = acc.month, alert = C.childAlert(data, c);
   const est = C.remainingEstimate(data, c, ui.month, ui.month === nowMonth() ? C.today() : ui.month > nowMonth() ? ui.month + '-01' : '9999-99-99');
   return `<div class="head"><h1>${esc(c.name)}${c.active === false ? ' <span class="tag">متوقف</span>' : ''}</h1>
-    <div class="actions">${btn('تسجيل دفعة', 'pay', c.id, 'primary')}${btn('تسجيل حضور', 'attendForm', c.id)}${btn('تعديل البيانات', 'childForm', c.id)}</div></div>
+    <div class="actions">${btn('تسجيل دفعة', 'pay', c.id, 'primary')}${btn('تسجيل حضور', 'attendForm', c.id)}${btn('تعديل البيانات', 'childForm', c.id)}${btn('حفظ PDF مجمع', 'pdfFull', c.id)}</div></div>
   ${alert === 'debt' ? `<div class="alert debt" role="alert">تنبيه: على الطفل متأخرات ${money(-acc.balance)}</div>` : ''}
   ${alert === 'low' ? `<div class="alert low">رصيد الطفل (${money(acc.balance)}) يكفي جلستين أو أقل</div>` : ''}
-  ${card('بيانات الطفل', `<div class="cols">
-    <div>التليفون: <bdi>${esc(c.phone)}</bdi></div><div>السن: ${esc(c.age) || '—'}</div><div>العنوان: ${esc(c.address) || '—'}</div>
+  ${card('بيانات الطفل', `<div class="cols">${basicInfo(c)}
     <div>سعر الجلسة (ساعة): ${money(c.price)}</div><div>المدة المعتادة: ${c.hours === 2 ? 'ساعتين' : 'ساعة'}</div><div>الأيام: ${esc(c.pattern === 'custom' ? (c.days || []).map(d => C.DAY_NAMES[d]).join('، ') || 'بالتاريخ' : C.PATTERNS[c.pattern].label)}</div>
     ${c.note ? `<div>ملاحظات: ${esc(c.note)}</div>` : ''}</div>`)}
+  ${evalsCard(c)}
+  ${medicalSection(c)}
   <div class="head"><h2>كشف حساب ${C.monthName(ui.month)}</h2><div class="actions">${monthInput()}
-    ${btn('واتساب: الحساب', 'waAccount', c.id)}${btn('واتساب: مراجعة الحضور', 'waAttend', c.id)}${btn('طباعة / PDF', 'print')}</div></div>
+    ${btn('واتساب: الحساب', 'waAccount', c.id)}${btn('واتساب: مراجعة الحضور', 'waAttend', c.id)}${btn('حفظ كشف الحساب PDF', 'pdfStatement', c.id)}</div></div>
   <div class="grid">${stat('مرحّل من قبل', money(m.carried), m.carried < 0 ? 'neg' : '')}${stat('المدفوع في الشهر', money(m.paid))}
     ${stat('المخصوم', money(m.charged))}${stat('رصيد آخر الشهر', money(m.closing), m.closing < 0 ? 'neg' : 'pos')}
     ${stat('عدد الجلسات', m.sessions)}${stat('عدد الساعات', m.hours)}${stat('الغياب (بعذر / بدون)', m.excused + ' / ' + m.absent)}
@@ -240,7 +259,7 @@ function doctorPage(id) {
   return `<div class="head"><h1>${esc(d.name)}${d.active === false ? ' <span class="tag">متوقف</span>' : ''}</h1>
     <div class="actions">${btn('تسجيل سلفة', 'advance', d.id)}${btn('صرف مستحقات', 'salaryPay', d.id, 'primary')}${btn('تعديل', 'doctorForm', d.id)}</div></div>
   ${card('نظام الحساب', `<p>${termText(a.term)}${d.phone ? ` · <bdi>${esc(d.phone)}</bdi>` : ''}</p>`)}
-  <div class="head"><h2>حساب ${C.monthName(ui.month)}</h2><div class="actions">${monthInput()}${btn('طباعة / PDF', 'print')}</div></div>
+  <div class="head"><h2>حساب ${C.monthName(ui.month)}</h2><div class="actions">${monthInput()}${btn('حفظ PDF', 'pdfDoctor', d.id)}</div></div>
   <div class="grid">${stat('عدد الجلسات', a.count)}${stat('ساعات الشهر', a.hours)}${stat('إجمالي ساعات الشغل', a.totalHours)}${stat('قيمة الجلسات', money(a.sessionValue))}
    ${stat('مرحّل من قبل', money(a.carried), a.carried < 0 ? 'neg' : '')}${stat('مستحق الشهر', money(a.due))}${stat('السلف', money(a.advances))}${stat('المنصرف له', money(a.paid))}${stat('الباقي له', money(a.remaining), a.remaining < 0 ? 'neg' : 'pos')}</div>
   <p class="muted">الباقي = المرحّل + مستحق الشهر − السلف − المنصرف. الرقم السالب معناه إن الدكتور واخد أكتر من مستحقه.</p>
@@ -251,22 +270,28 @@ function doctorPage(id) {
 
 const CATEGORIES = { center: 'مصاريف المركز', advance: 'سلفة دكتور', salary: 'صرف مستحقات دكتور' };
 
-function accountsPage() {
-  const t = C.treasury(data), r = C.monthReport(data, ui.month);
-  const moves = [
+function monthMoves() {
+  return [
+    ...data.incomes.map(i => ({ id: i.id, kind: 'inc', date: i.date, text: 'إيراد خارجي — ' + i.title, amount: i.amount, method: C.METHODS[i.method], note: i.note })),
+    ...data.evals.map(v => ({ id: v.id, kind: 'eval', date: v.date, text: 'كشف / تقييم — ' + childName(v.childId), amount: v.amount, method: C.METHODS[v.method], note: v.note })),
     ...data.payments.map(p => ({ id: p.id, kind: 'pay', date: p.date, text: (p.type === 'refund' ? 'استرجاع لـ ' : 'دفعة من ') + childName(p.childId), amount: C.paySigned({ ...p, amount: p.amount }), method: C.METHODS[p.method], note: p.note })),
     ...data.expenses.map(e => ({ id: e.id, kind: 'exp', date: e.date, text: CATEGORIES[e.category] + (e.doctorId ? ' — ' + doctorName(e.doctorId) : '') + (e.title ? ' — ' + e.title : ''), amount: -e.amount, method: C.METHODS[e.method], note: e.note })),
     ...data.transfers.map(x => ({ id: x.id, kind: 'tr', date: x.date, text: 'تحويل', amount: x.amount, neutral: true, method: x.from === 'cash' ? 'من كاش إلى إنستاباي' : 'من إنستاباي إلى كاش', note: x.note }))
   ].filter(x => C.monthOf(x.date) === ui.month).sort((a, b) => b.date.localeCompare(a.date));
-  return `<div class="head"><h1>الحسابات</h1><div class="actions">${btn('+ مصروف / سلفة', 'expense', '', 'primary')}${btn('تحويل كاش ↔ إنستاباي', 'transfer')}</div></div>
+}
+
+function accountsPage() {
+  const t = C.treasury(data), r = C.monthReport(data, ui.month), moves = monthMoves();
+  return `<div class="head"><h1>الحسابات</h1><div class="actions">${btn('+ إضافة فلوس', 'income', '', 'primary')}${btn('+ مصروف / سلفة', 'expense', '', 'primary')}${btn('تحويل كاش ↔ إنستاباي', 'transfer')}</div></div>
   <div class="grid">${stat('الموجود كاش', money(t.cash), t.cash < 0 ? 'neg' : '')}${stat('الموجود في إنستاباي', money(t.insta), t.insta < 0 ? 'neg' : '')}${stat('إجمالي الفلوس', money(t.total), t.total < 0 ? 'neg' : '')}</div>
-  <div class="head"><h2>تقرير ${C.monthName(ui.month)}</h2><div class="actions">${monthInput()}${btn('طباعة / PDF', 'print')}</div></div>
+  <div class="head"><h2>تقرير ${C.monthName(ui.month)}</h2><div class="actions">${monthInput()}${btn('حفظ حسابات الشهر PDF', 'pdfMonth')}</div></div>
   <h2>حركة الفلوس</h2>
-  <div class="grid">${stat('تحصيل كاش', money(r.collectedCash))}${stat('تحصيل إنستاباي', money(r.collectedInsta))}${stat('إجمالي التحصيل', money(r.collected))}
+  <div class="grid">${stat('تحصيل كاش', money(r.collectedCash))}${stat('تحصيل إنستاباي', money(r.collectedInsta))}${stat('إجمالي الداخل', money(r.collected))}
+    ${stat('دفعات الأطفال', money(r.childPayments))}${stat('كشف / تقييم', money(r.evalFees))}${stat('إيرادات خارجية', money(r.otherIncome))}
     ${stat('مصاريف المركز', money(r.center))}${stat('سلف الدكاترة', money(r.advances))}${stat('مستحقات منصرفة', money(r.salaries))}${stat('صافي حركة الشهر', money(r.netCash), r.netCash < 0 ? 'neg' : 'pos')}</div>
   <h2>الربح</h2>
-  <div class="grid">${stat('الجلسات المنفذة', r.sessions)}${stat('الساعات', r.hours)}${stat('إيراد الجلسات', money(r.revenue))}${stat('مستحقات الدكاترة', money(r.doctorDues))}${stat('مصاريف المركز', money(r.center))}${stat('صافي الربح', money(r.profit), r.profit < 0 ? 'neg' : 'pos')}</div>
-  <p class="muted">صافي الربح = إيراد الجلسات اللي اتعملت − مستحقات الدكاترة − مصاريف المركز. الدفع المقدم مش بيتحسب ربح غير لما الجلسة تتعمل.</p>
+  <div class="grid">${stat('الجلسات المنفذة', r.sessions)}${stat('الساعات', r.hours)}${stat('إيراد الجلسات', money(r.revenue))}${stat('كشف / تقييم', money(r.evalFees))}${stat('خارجي ضمن الربح', money(r.profitIncome))}${stat('مستحقات الدكاترة', money(r.doctorDues))}${stat('مصاريف المركز', money(r.center))}${stat('صافي الربح', money(r.profit), r.profit < 0 ? 'neg' : 'pos')}</div>
+  <p class="muted">صافي الربح = إيراد الجلسات اللي اتعملت + الكشف + الإيرادات الخارجية المعلّم عليها ضمن الربح − مستحقات الدكاترة − مصاريف المركز. الدفع المقدم مش بيتحسب ربح غير لما الجلسة تتعمل.</p>
   ${card('كل حركات الشهر', table(['التاريخ', 'البيان', 'المبلغ', 'الطريقة', 'ملاحظة', ''],
     moves.map(x => [shortDate(x.date), esc(x.text), `<span class="${x.neutral ? '' : x.amount < 0 ? 'neg' : 'pos'}">${money(Math.abs(x.amount))}${x.neutral ? '' : x.amount < 0 ? ' خارج' : ' داخل'}</span>`, x.method, esc(x.note), editDel(x.kind, x.id)])))}`;
 }
@@ -278,26 +303,39 @@ function settingsPage() {
     <p>آخر نسخة: ${s.lastBackup || 'لا يوجد'}</p><div class="actions">${btn('تصدير كل البيانات', 'export', '', 'primary')}<label class="btn">استيراد ملف<input type="file" accept=".json,application/json" data-change="import" hidden></label></div>`)}
   ${card('رصيد بداية الخزنة', `<p>كاش: ${money(s.openingCash)} · إنستاباي: ${money(s.openingInsta)}</p>${btn('تعديل', 'openingForm')}`)}
   ${card('الرقم السري', `<p class="muted">قفل بسيط للشاشة، مش تشفير للبيانات.</p>${btn('تغيير الرقم السري', 'pinForm')}`)}
-  ${card('المظهر', btn('تبديل الوضع الليلي / النهاري', 'theme'))}`;
+  ${card('المظهر', btn('تبديل الوضع الليلي / النهاري', 'theme'))}
+  ${card('ترتيب الأقسام', navOrder().map((k, i, all) => `<div class="row"><b>${NAV[k]}</b><span class="actions">
+    <button type="button" class="btn small" data-act="navMove" data-id="${k}" data-step="-1" aria-label="تقديم ${NAV[k]}" ${i === 0 ? 'disabled' : ''}>▲</button>
+    <button type="button" class="btn small" data-act="navMove" data-id="${k}" data-step="1" aria-label="تأخير ${NAV[k]}" ${i === all.length - 1 ? 'disabled' : ''}>▼</button></span></div>`).join('')
+    + `<p>${btn('رجوع للترتيب الأصلي', 'navReset', '', 'small')}</p>`)}`;
 }
 
 /* ---------- النماذج ---------- */
-function childForm(id) {
-  const c = id ? child(id) : { pattern: 'sat', days: [], hours: 1, start: C.today(), opening: 0, active: true };
+/* mode: '' طفل دائم، 'eval' كشف جديد، 'convert' تحويل تقييم لطفل دائم */
+function childForm(id, mode) {
+  const c = id ? Object.assign({}, child(id)) : { pattern: 'sat', days: [], hours: 1, start: C.today(), opening: 0, active: true };
+  const isEval = mode === 'eval' || (c.evalOnly && mode !== 'convert');
+  const newEval = mode === 'eval' && !id;
+  if (mode === 'convert') c.start = C.today();
   const checks = [6, 0, 1, 2, 3, 4, 5].map(d => `<label class="check"><input type="checkbox" name="day${d}" ${(c.days || []).includes(d) ? 'checked' : ''}>${C.DAY_NAMES[d]}</label>`).join('');
-  openModal(id ? 'تعديل بيانات الطفل' : 'إضافة طفل', `<div class="cols">
+  openModal(mode === 'convert' ? 'تحويل التقييم إلى طفل دائم' : newEval ? 'كشف / تقييم جديد' : id ? 'تعديل بيانات الطفل' : 'إضافة طفل', `<div class="cols">
     ${field('الاسم كامل', 'name', c.name, 'required')}${field('رقم التليفون (واتساب)', 'phone', c.phone, 'type="tel" required')}
     ${numField('السن', 'age', c.age)}${field('العنوان', 'address', c.address)}
-    ${numField('سعر الجلسة (الساعة)', 'price', c.price, true)}${selectField('المدة المعتادة', 'hours', { 1: 'ساعة', 2: 'ساعتين' }, c.hours)}
+    ${numField(isEval ? 'سعر الجلسة (اختياري)' : 'سعر الجلسة (الساعة)', 'price', c.price || '', !isEval)}${selectField('المدة المعتادة', 'hours', { 1: 'ساعة', 2: 'ساعتين' }, c.hours)}
     <label>تاريخ البداية<br><input type="date" name="start" value="${esc(c.start)}"></label>
     ${numField('رصيد سابق (سالب = عليه)', 'opening', c.opening)}</div>
+    <div class="cols">${field('التشخيص', 'diagnosis', c.diagnosis)}${field('اسم الدكتور المعالج', 'docName', c.docName)}${field('واتساب الدكتور المعالج', 'docPhone', c.docPhone, 'type="tel"')}</div>
+    ${newEval ? `<div class="card"><h2>الكشف</h2><div class="cols">${numField('ثمن الكشف', 'fee', '', true)}${selectField('طريقة الدفع', 'method', { '': 'اختار…', ...C.METHODS }, '', 'required')}${dateField(C.today())}</div></div>` : ''}
     ${selectField('أيام الجلسات', 'pattern', Object.fromEntries(Object.entries(C.PATTERNS).map(([k, v]) => [k, v.label])), c.pattern, 'data-change="pattern"')}
     <div id="customDays" ${c.pattern === 'custom' ? '' : 'hidden'}>${checks}<p class="muted">وتقدر تحدد تواريخ معينة من التقويم في ملف الطفل.</p></div>
     <div class="card" id="preview"></div>${noteField(c.note)}
     ${id ? `<label class="check"><input type="checkbox" name="inactive" ${c.active === false ? 'checked' : ''}> الطفل متوقف عن الحضور</label>` : ''}`,
   async (v, form) => {
-    const price = num(v.price), opening = num(v.opening || 0);
-    if (!(price > 0)) return 'سعر الجلسة لازم يكون رقم أكبر من صفر';
+    const price = isEval && !v.price.trim() ? 0 : num(v.price), opening = num(v.opening || 0);
+    if (isEval ? !(price >= 0) : !(price > 0)) return 'سعر الجلسة لازم يكون رقم أكبر من صفر';
+    const fee = newEval ? num(v.fee) : 0;
+    if (newEval && !(fee >= 0)) return 'ثمن الكشف غير صحيح';
+    if (v.docPhone.trim() && !C.waNumber(v.docPhone)) return 'رقم الدكتور المعالج غير صحيح';
     if (Number.isNaN(opening)) return 'الرصيد السابق لازم يكون رقم';
     if (!C.waNumber(v.phone)) return 'رقم التليفون غير صحيح';
     /* لو نظام الأيام اتغير، تعديلات التقويم من الشهر الحالي ورايح بتتلغي */
@@ -306,13 +344,15 @@ function childForm(id) {
     }
     const record = Object.assign(id ? child(id) : { id: uid(), overrides: {} }, {
       name: v.name.trim(), phone: v.phone.trim(), age: C.toLatin(v.age).trim(), address: v.address.trim(), price, opening,
-      hours: Number(v.hours), start: v.start, pattern: v.pattern, days: formDays(form), note: v.note.trim(), active: !v.inactive
+      hours: Number(v.hours), start: v.start, pattern: v.pattern, days: formDays(form), note: v.note.trim(), active: !v.inactive,
+      diagnosis: v.diagnosis.trim(), docName: v.docName.trim(), docPhone: v.docPhone.trim(), evalOnly: !!isEval
     });
     if (!id) data.children.push(record);
+    if (newEval) data.evals.push({ id: uid(), childId: record.id, date: v.date, amount: fee, method: v.method, note: '' });
     closeModal();
-    if (!id) location.hash = 'child/' + record.id;
-    await commit('تم الحفظ');
-  }, 'حفظ', id ? btn('مسح الطفل', 'childDel', id, 'danger') : '');
+    if (!id || mode === 'convert') location.hash = 'child/' + record.id;
+    await commit(mode === 'convert' ? 'تم تحويله لطفل دائم' : 'تم الحفظ');
+  }, mode === 'convert' ? 'تحويل' : 'حفظ', id && !mode ? btn('مسح الطفل', 'childDel', id, 'danger') : '');
   previewDays();
 }
 const formDays = form => [0, 1, 2, 3, 4, 5, 6].filter(d => form.elements['day' + d].checked);
@@ -465,17 +505,23 @@ function waForm(c, text) {
 }
 
 /* ---------- التصدير والاستيراد ---------- */
+/* نافذة "الملف جاهز": الحفظ والمشاركة بدوسة جديدة علشان الآيباد يسمح بيهم */
+let ready = null;
+function fileReady(blob, name, onSaved) {
+  ready = { file: new File([blob], name, { type: blob.type }), name, onSaved };
+  const canShare = navigator.canShare && navigator.canShare({ files: [ready.file] });
+  openModal('الملف جاهز', `<p><bdi>${esc(name)}</bdi></p>`, null, '', btn('حفظ على الجهاز', 'saveFile', '', 'primary') + (canShare ? btn('مشاركة (واتساب وغيره)', 'shareFile') : ''));
+}
+async function fileSaved() {
+  if (ready.onSaved) await ready.onSaved();
+}
 async function exportData() {
   const copy = JSON.parse(JSON.stringify(data));
   copy.settings.lastBackup = C.today();
-  const name = `kphysio-backup-${C.today()}.json`;
-  const file = new File([JSON.stringify(copy)], name, { type: 'application/json' });
-  if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); }
-    catch (err) { if (err.name === 'AbortError') return; download(file, name); }
-  } else download(file, name);
-  data.settings.lastBackup = C.today();
-  await commit('تم تصدير النسخة');
+  copy.fileData = {};
+  for (const f of data.files) copy.fileData[f.id] = await readFile(f.id);
+  fileReady(new Blob([JSON.stringify(copy)], { type: 'application/json' }), `kphysio-backup-${C.today()}.json`,
+    async () => { data.settings.lastBackup = C.today(); await commit(); });
 }
 function download(file, name) {
   const a = document.createElement('a');
@@ -489,9 +535,275 @@ async function importData(file) {
   const lists = ['children', 'attendance', 'payments', 'doctors', 'expenses', 'transfers'];
   if (!parsed || parsed.app !== 'k.physio' || !lists.every(k => Array.isArray(parsed[k]))) return alert('ده مش ملف نسخة احتياطية من k.physio');
   if (!confirm(`هيتم استبدال كل البيانات الحالية بالملف (${parsed.children.length} طفل). متأكد؟`)) return;
+  const images = parsed.fileData || {};
+  delete parsed.fileData;
+  const previous = data;
   data = normalize(parsed);
+  const saved = await save(store => {
+    store.clear();
+    for (const f of data.files) {
+      const src = images[f.id];
+      if (typeof src === 'string' && src.startsWith('data:image/')) store.put(src, f.id);
+    }
+  });
+  if (!saved) { data = previous; return; }
   applyTheme();
-  await commit('تم استيراد البيانات');
+  render();
+  toast('تم استيراد البيانات');
+}
+
+/* ---------- الملف الطبي ---------- */
+const NOTE_KINDS = { report: 'التقرير العلاجي', program: 'البرنامج العلاجي' };
+const fullDate = d => d ? `${Number(d.slice(8))}/${Number(d.slice(5, 7))}/${d.slice(0, 4)}` : '';
+const childNotes = (id, kind) => data.notes.filter(n => n.childId === id && n.kind === kind).sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created);
+const childImages = id => data.files.filter(f => f.childId === id).sort((a, b) => a.date.localeCompare(b.date));
+const isNew = n => !n.sentAt || n.updated > n.sentAt;
+const noteDates = n => `أضيف ${fullDate(n.date)}${n.edited ? ' · آخر تعديل ' + fullDate(n.edited) : ''}`;
+const basicInfo = c => `<div>التليفون: <bdi>${esc(c.phone)}</bdi></div><div>السن: ${esc(c.age) || '—'}</div><div>العنوان: ${esc(c.address) || '—'}</div>
+  <div>التشخيص: ${esc(c.diagnosis) || '—'}</div><div>الدكتور المعالج: ${esc(c.docName) || '—'} ${c.docPhone ? `<bdi>${esc(c.docPhone)}</bdi>` : ''}</div>`;
+
+function medicalSection(c) {
+  const list = kind => {
+    const notes = childNotes(c.id, kind);
+    if (!notes.length) return empty('لسه مفيش إضافات');
+    return notes.map(n => `<div class="entry"><p>${kind === 'program' ? '• ' : ''}${esc(n.text)}</p><div class="row"><small>${noteDates(n)} ${isNew(n) ? '<span class="tag low">لم يُرسل</span>' : '<span class="tag ok">اتبعت</span>'}</small>${editDel('note', n.id)}</div></div>`).join('');
+  };
+  const add = (kind, label) => `<p><button type="button" class="btn small primary" data-act="noteAdd" data-id="${esc(c.id)}" data-kind="${kind}">${label}</button></p>`;
+  const images = childImages(c.id);
+  return `<div class="head"><h2>الملف الطبي</h2><div class="actions">${btn('إرسال للدكتور المعالج', 'sendMedical', c.id)}${btn('حفظ PDF مجمع', 'pdfFull', c.id)}</div></div>
+  ${card(NOTE_KINDS.report, list('report') + add('report', '+ إضافة للتقرير'))}
+  ${card(NOTE_KINDS.program, list('program') + add('program', '+ إضافة نقاط للبرنامج'))}
+  ${card('صور التقارير والأشعة', (images.length ? `<div class="thumbs">${images.map(f => `<button type="button" class="thumb" data-act="imageOpen" data-id="${esc(f.id)}"><img data-file="${esc(f.id)}" alt="${esc(f.title || f.kind)}"><b>${esc(f.title || f.kind)}</b><br><small>${esc(f.kind)} · ${fullDate(f.date)}</small></button>`).join('')}</div>` : empty('لا توجد صور')) + `<p>${btn('+ رفع صور', 'imageAdd', c.id, 'small primary')}</p>`)}`;
+}
+function loadThumbs() {
+  document.querySelectorAll('img[data-file]').forEach(async img => { img.src = await readFile(img.dataset.file); });
+}
+
+function noteForm(childId, kind, recordId) {
+  const n = recordId ? data.notes.find(x => x.id === recordId) : null;
+  const program = kind === 'program';
+  openModal(`${n ? 'تعديل' : 'إضافة'} — ${NOTE_KINDS[kind]}`,
+    `<label>${program ? (n ? 'النقطة' : 'اكتب كل نقطة في سطر لوحدها') : 'التقرير'}<textarea name="text" rows="8" required>${esc(n ? n.text : '')}</textarea></label>${n ? '' : dateField(C.today())}`,
+  async v => {
+    const value = v.text.trim();
+    if (n) {
+      if (value !== n.text) Object.assign(n, { text: value, edited: C.today(), updated: Date.now() });
+    } else {
+      const items = program ? value.split('\n').map(x => x.replace(/^\s*[•\-*]\s*/, '').trim()).filter(Boolean) : [value];
+      const now = Date.now();
+      items.forEach((text, i) => data.notes.push({ id: uid(), childId, kind, text, date: v.date, edited: '', created: now + i, updated: now, sentAt: 0 }));
+    }
+    await done('تم الحفظ');
+  });
+}
+
+/* ضغط الصورة قبل الحفظ علشان المساحة */
+function shrinkImage(file) {
+  return new Promise((ok, fail) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 1800 / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      ok(canvas.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); fail(new Error('image')); };
+    img.src = url;
+  });
+}
+function imageForm(childId) {
+  openModal('رفع صور', `<label>اختار صورة أو أكتر<input type="file" name="images" accept="image/*" multiple></label>
+    <div class="cols">${selectField('النوع', 'kind', { 'تقرير': 'تقرير', 'أشعة': 'أشعة' }, 'تقرير')}${field('العنوان (اختياري)', 'title', '')}${dateField(C.today())}</div>`,
+  async (v, form) => {
+    const chosen = [...form.elements.images.files];
+    if (!chosen.length) return 'اختار صورة الأول';
+    const added = [];
+    try { for (const file of chosen) added.push({ meta: { id: uid(), childId, kind: v.kind, title: v.title.trim(), date: v.date }, src: await shrinkImage(file) }); }
+    catch (e) { return 'فيه ملف مش صورة أو صيغته مش مدعومة'; }
+    data.files.push(...added.map(x => x.meta));
+    if (!await save(store => added.forEach(x => store.put(x.src, x.meta.id)))) {
+      data.files = data.files.filter(f => !added.some(x => x.meta.id === f.id));
+      return 'تعذر حفظ الصور';
+    }
+    closeModal(); render(); toast('تم رفع الصور');
+  });
+}
+async function imageView(id) {
+  const f = data.files.find(x => x.id === id), src = await readFile(id);
+  openModal(`${esc(f.title || f.kind)} — ${fullDate(f.date)}`, `<img class="full" src="${esc(src)}" alt="${esc(f.title || f.kind)}">`, null, '', btn('حفظ / مشاركة الصورة', 'imageSave', id) + btn('مسح', 'imageDel', id, 'danger'));
+}
+
+const SCOPES = { report: 'التقرير العلاجي فقط', program: 'البرنامج العلاجي فقط', both: 'التقرير والبرنامج', new: 'الإضافات الجديدة فقط', all: 'الكل (مع بيانات الطفل)' };
+function medicalParts(c, scope) {
+  const pick = kind => childNotes(c.id, kind).filter(n => scope !== 'new' || isNew(n));
+  return { report: scope === 'program' ? [] : pick('report'), program: scope === 'report' ? [] : pick('program') };
+}
+function medicalText(c, scope) {
+  const { report, program } = medicalParts(c, scope);
+  if (!report.length && !program.length && scope !== 'all') return '';
+  const lines = ['*مركز k.physio للعلاج الطبيعي للأطفال*', `الطفل: ${c.name}${c.age ? ' — السن: ' + c.age : ''}`];
+  if (scope === 'all') lines.push(`التشخيص: ${c.diagnosis || '—'}`, `ولي الأمر: ${c.phone}`, `العنوان: ${c.address || '—'}`);
+  if (scope === 'new') lines.push('الإضافات الجديدة:');
+  const stamp = n => n.edited ? `تعديل ${fullDate(n.edited)}` : fullDate(n.date);
+  if (report.length) lines.push('', '*التقرير العلاجي:*', ...report.map(n => `[${stamp(n)}]\n${n.text}`));
+  if (program.length) lines.push('', '*البرنامج العلاجي:*', ...program.map(n => `• ${n.text} (${stamp(n)})`));
+  return lines.join('\n');
+}
+function medicalForm(c) {
+  const recipients = { [c.docPhone || '']: c.docPhone ? `${c.docName || 'الدكتور المعالج'} (المعالج)` : 'رقم تاني (اكتبه)' };
+  data.doctors.filter(d => d.phone && d.active !== false).forEach(d => { recipients[d.phone] = recipients[d.phone] || d.name; });
+  if (c.docPhone) recipients[''] = 'رقم تاني (اكتبه)';
+  openModal(`إرسال للدكتور المعالج — ${esc(c.name)}`, `<div class="cols">${selectField('المرسل إليه', 'recipient', recipients, c.docPhone || '', 'data-change="recipient"')}
+    ${field('رقم الواتساب', 'phone', c.docPhone, 'type="tel" required')}</div>
+    ${selectField('إرسال', 'scope', SCOPES, 'both', 'data-change="medicalScope"')}
+    <label>راجع الرسالة<textarea name="text" rows="12" required></textarea></label>
+    <p class="muted">الصور مش بتتبعت مع الرسالة. علشان تبعتها استخدم "حفظ PDF مجمع" ثم مشاركة.</p>`,
+  async v => {
+    const phone = C.waNumber(v.phone);
+    if (!phone) return 'رقم الواتساب غير صحيح';
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(v.text)}`, '_blank', 'noopener');
+    const parts = medicalParts(c, v.scope), now = Date.now();
+    parts.report.concat(parts.program).forEach(n => { n.sentAt = now; });
+    await done('اتفتح واتساب');
+  }, 'فتح واتساب');
+  medicalPreview();
+}
+function medicalPreview() {
+  const form = modal.querySelector('form'), c = child(route().id);
+  const value = medicalText(c, form.elements.scope.value);
+  form.elements.text.value = value;
+  $('#formError').textContent = value ? '' : 'مفيش حاجة تتبعت في الاختيار ده';
+}
+
+/* ---------- الكشف والتقييم ---------- */
+function evalsCard(c) {
+  const list = data.evals.filter(v => v.childId === c.id).sort((a, b) => a.date.localeCompare(b.date));
+  if (!list.length && !c.evalOnly) return '';
+  return card('الكشف / التقييم', table(['التاريخ', 'المبلغ', 'الطريقة', 'ملاحظة', ''], list.map(v => [fullDate(v.date), money(v.amount), C.METHODS[v.method], esc(v.note), editDel('eval', v.id)])) + `<p>${btn('+ كشف / إعادة تقييم', 'evalVisit', c.id, 'small')}</p>`);
+}
+function evalChildPage(c) {
+  return `<div class="head"><h1>${esc(c.name)} <span class="tag">كشف / تقييم</span></h1><div class="actions">${btn('تحويل التقييم إلى طفل دائم', 'convert', c.id, 'primary')}${btn('تعديل البيانات', 'childForm', c.id)}${btn('حفظ PDF مجمع', 'pdfFull', c.id)}</div></div>
+  ${card('بيانات الطفل', `<div class="cols">${basicInfo(c)}${c.note ? `<div>ملاحظات: ${esc(c.note)}</div>` : ''}</div>`)}
+  ${evalsCard(c)}${medicalSection(c)}`;
+}
+function evalsPage() {
+  const list = data.children.filter(c => c.evalOnly).sort(byName);
+  const month = data.evals.filter(v => C.monthOf(v.date) === ui.month).sort((a, b) => b.date.localeCompare(a.date));
+  return `<div class="head"><h1>الكشف والتقييم</h1>${btn('+ كشف / تقييم جديد', 'evalNew', '', 'primary')}</div>
+  ${card('في انتظار التحويل', list.length ? list.map(c => {
+    const visits = data.evals.filter(v => v.childId === c.id);
+    return `<div class="row"><div><a href="#child/${esc(c.id)}"><b>${esc(c.name)}</b></a><small><bdi>${esc(c.phone)}</bdi> · مدفوع للكشف ${money(C.sum(visits, v => v.amount))}</small></div>${btn('تحويل التقييم إلى طفل دائم', 'convert', c.id, 'small primary')}</div>`;
+  }).join('') : empty('لا يوجد'))}
+  <div class="head"><h2>كشوفات ${C.monthName(ui.month)} — الإجمالي ${money(C.sum(month, v => v.amount))}</h2>${monthInput()}</div>
+  ${card('', table(['التاريخ', 'الطفل', 'المبلغ', 'الطريقة', ''], month.map(v => [fullDate(v.date), `<a href="#child/${esc(v.childId)}">${esc(childName(v.childId))}</a>`, money(v.amount), C.METHODS[v.method], editDel('eval', v.id)])))}`;
+}
+function evalForm(childId, recordId) {
+  const x = recordId ? data.evals.find(v => v.id === recordId) : { childId, date: C.today(), method: '' };
+  openModal(`كشف / تقييم — ${esc(childName(x.childId))}`, `<div class="cols">${numField('ثمن الكشف', 'amount', x.amount, true)}${selectField('طريقة الدفع', 'method', { '': 'اختار…', ...C.METHODS }, x.method, 'required')}${dateField(x.date)}</div>${noteField(x.note)}`,
+  async v => {
+    const amount = num(v.amount);
+    if (!(amount >= 0)) return 'المبلغ غير صحيح';
+    const record = Object.assign(x, { id: x.id || uid(), amount, method: v.method, date: v.date, note: v.note.trim() });
+    if (!recordId) data.evals.push(record);
+    await done('تم الحفظ');
+  });
+}
+
+/* ---------- فلوس من خارج حساب الأطفال ---------- */
+function incomeForm(recordId) {
+  const x = recordId ? data.incomes.find(i => i.id === recordId) : { date: C.today(), method: '', inProfit: false };
+  openModal(recordId ? 'تعديل إيراد خارجي' : 'إضافة فلوس (خارج حساب الأطفال)', `<div class="cols">${field('بيان الفلوس', 'title', x.title, 'required')}${numField('المبلغ', 'amount', x.amount, true)}
+    ${selectField('تضاف إلى', 'method', { '': 'اختار…', ...C.METHODS }, x.method, 'required')}${dateField(x.date)}</div>
+    <label class="check"><input type="checkbox" name="inProfit" ${x.inProfit ? 'checked' : ''}> تتحسب ضمن الربح (سيبها فاضية لو رأس مال أو سلفة للمركز)</label>${noteField(x.note)}`,
+  async v => {
+    const amount = num(v.amount);
+    if (!(amount > 0)) return 'المبلغ لازم يكون رقم أكبر من صفر';
+    const record = Object.assign(x, { id: x.id || uid(), title: v.title.trim(), amount, method: v.method, date: v.date, inProfit: !!v.inProfit, note: v.note.trim() });
+    if (!recordId) data.incomes.push(record);
+    await done('تم الحفظ');
+  });
+}
+
+/* ---------- ملفات PDF ---------- */
+const safeName = s => s.replace(/[^\p{L}\p{M}\p{N} _-]/gu, '').trim().replace(/\s+/g, '-') || 'file';
+async function makePdf(blocks, name) {
+  toast('جاري تجهيز الملف…');
+  try { fileReady(await PDF.build(blocks), name + '.pdf'); }
+  catch (err) { console.error(err); alert('تعذر عمل ملف PDF'); }
+}
+const pdfTable = (head, widths, rows) => ({ table: { head, widths, rows } });
+const issued = () => ({ p: 'تاريخ الإصدار: ' + fullDate(C.today()), small: true });
+
+function pdfStatement(c) {
+  const m = C.childAccount(data, c, ui.month).month;
+  return makePdf([
+    { h1: 'مركز k.physio — كشف حساب' }, issued(),
+    { kv: [['الطفل', c.name], ['التليفون', c.phone], ['الشهر', C.monthName(ui.month)], ['سعر الساعة', plain(c.price)]] },
+    pdfTable(['البند', 'القيمة'], [2, 1], [['مرحّل من قبل', plain(m.carried)], ['المدفوع في الشهر', plain(m.paid)], ['المخصوم', plain(m.charged)], ['رصيد آخر الشهر (السالب = عليه)', plain(m.closing)], ['عدد الجلسات', m.sessions], ['عدد الساعات', m.hours], ['غياب بعذر / بدون', `${m.excused} / ${m.absent}`]]),
+    { h2: 'الدفعات' }, pdfTable(['التاريخ', 'النوع', 'المبلغ', 'الطريقة', 'ملاحظة'], [3, 2, 2, 2, 3], m.pays.map(p => [shortDate(p.date), p.type === 'refund' ? 'استرجاع' : 'دفع', plain(p.amount), C.METHODS[p.method], p.note || ''])),
+    { h2: 'الحضور والغياب' }, pdfTable(['التاريخ', 'الحالة', 'المدة', 'المخصوم', 'ملاحظة'], [3, 3, 1, 2, 4], m.att.map(a => [shortDate(a.date), C.STATUS[a.status], C.isAttended(a) ? a.hours + ' س' : '—', plain(C.charge(a)), a.note || '']))
+  ], `كشف-حساب-${safeName(c.name)}-${ui.month}`);
+}
+
+function pdfFullForm(c) {
+  const count = childImages(c.id).length;
+  openModal('حفظ PDF مجمع', `<p>بيانات الطفل والتشخيص والتقرير العلاجي والبرنامج العلاجي.</p>${count ? `<label class="check"><input type="checkbox" name="images" checked> إضافة صور التقارير والأشعة (${count})</label>` : ''}`,
+  async v => {
+    const report = childNotes(c.id, 'report'), program = childNotes(c.id, 'program');
+    const blocks = [
+      { h1: 'مركز k.physio — ملف الطفل' }, issued(),
+      { kv: [['الاسم', c.name], ['السن', c.age || '—'], ['التشخيص', c.diagnosis || '—'], ['التليفون', c.phone], ['العنوان', c.address || '—'], ['الدكتور المعالج', c.docName || '—']] },
+      { h2: 'التقرير العلاجي' }
+    ];
+    if (!report.length) blocks.push({ p: 'لا يوجد' });
+    report.forEach(n => blocks.push({ p: noteDates(n), small: true }, { p: n.text }));
+    blocks.push({ h2: 'البرنامج العلاجي' });
+    blocks.push(program.length ? { bullets: program.map(n => `${n.text}  (${noteDates(n)})`) } : { p: 'لا يوجد' });
+    if (v.images) {
+      let title = 'صور التقارير والأشعة';
+      for (const f of childImages(c.id)) { blocks.push({ title, image: await readFile(f.id), caption: `${f.kind}${f.title ? ' — ' + f.title : ''} (${fullDate(f.date)})` }); title = ''; }
+    }
+    closeModal();
+    await makePdf(blocks, `ملف-${safeName(c.name)}-${C.today()}`);
+  }, 'تجهيز الملف');
+}
+
+function pdfMonth() {
+  const month = ui.month, r = C.monthReport(data, month), t = C.treasury(data);
+  const moves = monthMoves().reverse();
+  const kids = data.children.filter(c => !c.evalOnly).sort(byName).map(c => ({ c, m: C.childAccount(data, c, month).month }))
+    .filter(x => x.m.carried || x.m.paid || x.m.charged || x.m.att.length);
+  const docs = data.doctors.slice().sort(byName).map(d => ({ d, a: C.doctorAccount(data, d, month) }))
+    .filter(x => x.a.due || x.a.carried || x.a.advances || x.a.paid || x.a.count);
+  return makePdf([
+    { h1: `مركز k.physio — حسابات ${C.monthName(month)}` }, issued(),
+    { h2: 'الأرصدة الحالية (وقت إصدار الملف)' }, pdfTable(['كاش', 'إنستاباي', 'الإجمالي'], [1, 1, 1], [[plain(t.cash), plain(t.insta), plain(t.total)]]),
+    { h2: 'حركة الفلوس في الشهر' }, pdfTable(['البند', 'المبلغ'], [2, 1], [['دفعات الأطفال', plain(r.childPayments)], ['كشف / تقييم', plain(r.evalFees)], ['إيرادات خارجية', plain(r.otherIncome)], ['إجمالي الداخل', plain(r.collected)], ['منه كاش', plain(r.collectedCash)], ['منه إنستاباي', plain(r.collectedInsta)], ['مصاريف المركز', plain(r.center)], ['سلف الدكاترة', plain(r.advances)], ['مستحقات منصرفة', plain(r.salaries)], ['صافي حركة الشهر', plain(r.netCash)]]),
+    { h2: 'الربح' }, pdfTable(['البند', 'القيمة'], [2, 1], [['الجلسات المنفذة', r.sessions], ['الساعات', r.hours], ['إيراد الجلسات', plain(r.revenue)], ['كشف / تقييم', plain(r.evalFees)], ['إيرادات خارجية ضمن الربح', plain(r.profitIncome)], ['مستحقات الدكاترة', plain(r.doctorDues)], ['مصاريف المركز', plain(r.center)], ['صافي الربح', plain(r.profit)]]),
+    { h2: 'كل حركات الشهر' }, pdfTable(['التاريخ', 'البيان', 'داخل', 'خارج', 'الطريقة', 'ملاحظة'], [2, 4, 2, 2, 2, 3],
+      moves.map(x => [shortDate(x.date), x.text, !x.neutral && x.amount >= 0 ? plain(x.amount) : x.neutral ? plain(x.amount) + ' (تحويل)' : '', !x.neutral && x.amount < 0 ? plain(-x.amount) : '', x.method, x.note || ''])),
+    { h2: 'حسابات الأطفال' }, pdfTable(['الطفل', 'مرحّل', 'مدفوع', 'مخصوم', 'الرصيد', 'جلسات'], [4, 2, 2, 2, 2, 1],
+      kids.map(({ c, m }) => [c.name, plain(m.carried), plain(m.paid), plain(m.charged), plain(m.closing), m.sessions])),
+    { h2: 'حسابات الدكاترة' }, pdfTable(['الدكتور', 'ساعات', 'مرحّل', 'المستحق', 'السلف', 'المنصرف', 'الباقي'], [3, 1, 2, 2, 2, 2, 2],
+      docs.map(({ d, a }) => [d.name, a.hours, plain(a.carried), plain(a.due), plain(a.advances), plain(a.paid), plain(a.remaining)]))
+  ], `حسابات-${month}`);
+}
+
+function pdfDoctor(d) {
+  const a = C.doctorAccount(data, d, ui.month);
+  return makePdf([
+    { h1: 'مركز k.physio — حساب دكتور' }, issued(),
+    { kv: [['الدكتور', d.name], ['الشهر', C.monthName(ui.month)], ['نظام الحساب', termText(a.term).replace(/<[^>]+>/g, '')]] },
+    pdfTable(['البند', 'القيمة'], [2, 1], [['عدد الجلسات', a.count], ['ساعات الشهر', a.hours], ['إجمالي ساعات الشغل', a.totalHours], ['مرحّل', plain(a.carried)], ['مستحق الشهر', plain(a.due)], ['السلف', plain(a.advances)], ['المنصرف', plain(a.paid)], ['الباقي له', plain(a.remaining)]]),
+    { h2: 'ساعات كل يوم' }, pdfTable(['اليوم', 'الساعات'], [2, 1], Object.entries(a.days).map(([day, h]) => [shortDate(day), h])),
+    { h2: 'تفاصيل الجلسات' }, pdfTable(['التاريخ', 'الطفل', 'الساعات'], [2, 3, 1], a.list.map(s => [shortDate(s.date), childName(s.childId), s.hours])),
+    { h2: 'السلف والمنصرف' }, pdfTable(['التاريخ', 'النوع', 'المبلغ', 'من', 'ملاحظة'], [3, 3, 2, 2, 3], a.money.map(e => [shortDate(e.date), CATEGORIES[e.category], plain(e.amount), C.METHODS[e.method], e.note || '']))
+  ], `حساب-${safeName(d.name)}-${ui.month}`);
 }
 
 /* ---------- المظهر والقفل ---------- */
@@ -524,18 +836,64 @@ const remove = async (list, id, message) => {
 };
 const actions = {
   close: closeModal,
-  print: () => window.print(),
+  saveFile: async () => { download(ready.file, ready.name); closeModal(); await fileSaved(); toast('تم حفظ الملف'); },
+  shareFile: async () => {
+    try { await navigator.share({ files: [ready.file] }); }
+    catch (err) { if (err.name !== 'AbortError') alert('المشاركة مش متاحة هنا، استخدم "حفظ على الجهاز".'); return; }
+    closeModal(); await fileSaved();
+  },
+  pdfStatement: id => pdfStatement(child(id)),
+  pdfFull: id => pdfFullForm(child(id)),
+  pdfMonth: () => pdfMonth(),
+  pdfDoctor: id => pdfDoctor(doctor(id)),
+  income: () => incomeForm(),
+  incEdit: id => incomeForm(id),
+  incDel: id => remove('incomes', id),
+  evalNew: () => childForm(null, 'eval'),
+  evalVisit: id => evalForm(id),
+  evalEdit: id => { const v = data.evals.find(x => x.id === id); evalForm(v.childId, id); },
+  evalDel: id => remove('evals', id, 'مسح الكشف؟ المبلغ هيتشال من الحسابات.'),
+  convert: id => childForm(id, 'convert'),
+  noteAdd: (id, el) => noteForm(id, el.dataset.kind),
+  noteEdit: id => { const n = data.notes.find(x => x.id === id); noteForm(n.childId, n.kind, id); },
+  noteDel: id => remove('notes', id),
+  sendMedical: id => medicalForm(child(id)),
+  imageAdd: id => imageForm(id),
+  imageOpen: id => imageView(id),
+  imageSave: async id => {
+    const f = data.files.find(x => x.id === id), blob = await (await fetch(await readFile(id))).blob();
+    fileReady(blob, `${f.kind}-${f.date}-${id}.jpg`);
+  },
+  imageDel: async id => {
+    if (!confirm('متأكد من مسح الصورة؟')) return;
+    data.files = data.files.filter(f => f.id !== id);
+    await save(store => store.delete(id));
+    closeModal(); render(); toast('تم المسح');
+  },
+  navMove: async (id, el) => {
+    const order = navOrder(), i = order.indexOf(id), j = i + Number(el.dataset.step);
+    if (j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    data.settings.navOrder = order;
+    await commit();
+  },
+  navReset: async () => { data.settings.navOrder = []; await commit(); },
   lock,
   theme: async () => { data.settings.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; applyTheme(); await save(); },
   export: exportData,
   childForm: id => childForm(id),
   childDel: async id => {
-    if (!confirm('هيتمسح الطفل وكل حضوره ودفعاته، وده هيغير حسابات الخزنة والدكاترة. لو بطل ييجي بس، الأفضل تعلّم عليه "متوقف". تمسح نهائياً؟')) return;
+    if (!confirm('هيتمسح الطفل وكل حضوره ودفعاته وكشفه وتقاريره وصوره، وده هيغير حسابات الخزنة والدكاترة. لو بطل ييجي بس، الأفضل تعلّم عليه "متوقف". تمسح نهائياً؟')) return;
     data.children = data.children.filter(c => c.id !== id);
     data.attendance = data.attendance.filter(a => a.childId !== id);
     data.payments = data.payments.filter(p => p.childId !== id);
+    data.evals = data.evals.filter(v => v.childId !== id);
+    data.notes = data.notes.filter(n => n.childId !== id);
+    const images = data.files.filter(f => f.childId === id).map(f => f.id);
+    data.files = data.files.filter(f => f.childId !== id);
+    await save(store => images.forEach(x => store.delete(x)));
     closeModal(); location.hash = 'children';
-    await commit('تم المسح');
+    render(); toast('تم المسح');
   },
   pay: id => payForm(id),
   payEdit: id => payForm(null, id),
@@ -595,6 +953,8 @@ document.addEventListener('change', e => {
     if (kind === 'attendStatus') attendFields();
     if (kind === 'category') $('#docPick').hidden = el.value === 'center';
     if ($('#preview')) previewDays();
+    if (kind === 'medicalScope') medicalPreview();
+    if (kind === 'recipient') modal.querySelector('[name=phone]').value = el.value;
     return;
   }
   if (kind === 'month' && el.value) { ui.month = el.value; render(); }
