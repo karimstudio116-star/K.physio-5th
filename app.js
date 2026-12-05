@@ -749,7 +749,7 @@ const issued = () => ({ p: 'تاريخ الإصدار: ' + fullDate(C.today()), 
 function pdfStatement(c) {
   const m = C.childAccount(data, c, ui.month).month;
   return makePdf([
-    { h1: 'مركز k.physio — كشف حساب' }, issued(),
+    { h1: 'كشف حساب' }, issued(),
     { kv: [['الطفل', c.name], ['التليفون', c.phone], ['الشهر', C.monthName(ui.month)], ['سعر الساعة', plain(c.price)]] },
     pdfTable(['البند', 'القيمة'], [2, 1], [['مرحّل من قبل', plain(m.carried)], ['المدفوع في الشهر', plain(m.paid)], ['المخصوم', plain(m.charged)], ['رصيد آخر الشهر (السالب = عليه)', plain(m.closing)], ['عدد الجلسات', m.sessions], ['عدد الساعات', m.hours], ['غياب بعذر / بدون', `${m.excused} / ${m.absent}`]]),
     { h2: 'الدفعات' }, pdfTable(['التاريخ', 'النوع', 'المبلغ', 'الطريقة', 'ملاحظة'], [3, 2, 2, 2, 3], m.pays.map(p => [shortDate(p.date), p.type === 'refund' ? 'استرجاع' : 'دفع', plain(p.amount), C.METHODS[p.method], p.note || ''])),
@@ -763,7 +763,7 @@ function pdfFullForm(c) {
   async v => {
     const report = childNotes(c.id, 'report'), program = childNotes(c.id, 'program');
     const blocks = [
-      { h1: 'مركز k.physio — ملف الطفل' }, issued(),
+      { h1: 'ملف الطفل' }, issued(),
       { kv: [['الاسم', c.name], ['السن', c.age || '—'], ['التشخيص', c.diagnosis || '—'], ['التليفون', c.phone], ['العنوان', c.address || '—'], ['الدكتور المعالج', c.docName || '—']] },
       { h2: 'التقرير العلاجي' }
     ];
@@ -788,7 +788,7 @@ function pdfMonth() {
   const docs = data.doctors.slice().sort(byName).map(d => ({ d, a: C.doctorAccount(data, d, month) }))
     .filter(x => x.a.due || x.a.carried || x.a.advances || x.a.paid || x.a.count);
   return makePdf([
-    { h1: `مركز k.physio — حسابات ${C.monthName(month)}` }, issued(),
+    { h1: `حسابات ${C.monthName(month)}` }, issued(),
     { h2: 'الأرصدة الحالية (وقت إصدار الملف)' }, pdfTable(['كاش', 'إنستاباي', 'الإجمالي'], [1, 1, 1], [[plain(t.cash), plain(t.insta), plain(t.total)]]),
     { h2: 'حركة الفلوس في الشهر' }, pdfTable(['البند', 'المبلغ'], [2, 1], [['دفعات الأطفال', plain(r.childPayments)], ['كشف / تقييم', plain(r.evalFees)], ['إيرادات خارجية', plain(r.otherIncome)], ['إجمالي الداخل', plain(r.collected)], ['منه كاش', plain(r.collectedCash)], ['منه إنستاباي', plain(r.collectedInsta)], ['مصاريف المركز', plain(r.center)], ['سلف الدكاترة', plain(r.advances)], ['مستحقات منصرفة', plain(r.salaries)], ['صافي حركة الشهر', plain(r.netCash)]]),
     { h2: 'الربح' }, pdfTable(['البند', 'القيمة'], [2, 1], [['الجلسات المنفذة', r.sessions], ['الساعات', r.hours], ['إيراد الجلسات', plain(r.revenue)], ['كشف / تقييم', plain(r.evalFees)], ['إيرادات خارجية ضمن الربح', plain(r.profitIncome)], ['مستحقات الدكاترة', plain(r.doctorDues)], ['مصاريف المركز', plain(r.center)], ['صافي الربح', plain(r.profit)]]),
@@ -804,7 +804,7 @@ function pdfMonth() {
 function pdfDoctor(d) {
   const a = C.doctorAccount(data, d, ui.month);
   return makePdf([
-    { h1: 'مركز k.physio — حساب دكتور' }, issued(),
+    { h1: 'حساب دكتور' }, issued(),
     { kv: [['الدكتور', d.name], ['الشهر', C.monthName(ui.month)], ['نظام الحساب', termText(a.term).replace(/<[^>]+>/g, '')]] },
     pdfTable(['البند', 'القيمة'], [2, 1], [['عدد الجلسات', a.count], ['ساعات الشهر', a.hours], ['إجمالي ساعات الشغل', a.totalHours], ['مرحّل', plain(a.carried)], ['مستحق الشهر', plain(a.due)], ['السلف', plain(a.advances)], ['المنصرف', plain(a.paid)], ['الباقي له', plain(a.remaining)]]),
     { h2: 'ساعات كل يوم' }, pdfTable(['اليوم', 'الساعات'], [2, 1], Object.entries(a.days).map(([day, h]) => [shortDate(day), h])),

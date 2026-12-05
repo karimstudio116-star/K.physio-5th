@@ -1,5 +1,5 @@
 /* يخلي البرنامج يشتغل من غير نت */
-const CACHE = 'kphysio-v4';
+const CACHE = 'kphysio-v5';
 const FILES = ['./', 'index.html', 'style.css', 'core.js', 'pdf.js', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
